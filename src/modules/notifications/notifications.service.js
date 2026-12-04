@@ -1,5 +1,5 @@
 import { Notification } from "../../database/models/index.js";
-import { io } from "../../server.js";
+import { emitNotification } from "./notifications.gateway.js";
 
 export async function createNotification({ type, title, message, data }) {
   const notification = await Notification.create({
@@ -10,7 +10,7 @@ export async function createNotification({ type, title, message, data }) {
   });
 
   // 🔥 Emitir en tiempo real
-  io.emit("notification:new", notification);
+  emitNotification(notification);
 
   return notification;
 }

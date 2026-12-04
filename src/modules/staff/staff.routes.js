@@ -1,3 +1,4 @@
+import { requireAuth } from "../../middlewares/auth.middleware.js";
 import { Router } from "express";
 import {
   listStaffController,
@@ -8,6 +9,9 @@ import {
 } from "./staff.controller.js";
 
 const router = Router();
+
+// Todas las operaciones son del panel: requieren sesión.
+router.use(requireAuth);
 
 router.get("/", listStaffController);
 router.get("/:id", getStaffByIdController);

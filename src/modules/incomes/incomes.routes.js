@@ -1,3 +1,4 @@
+import { requireAuth } from "../../middlewares/auth.middleware.js";
 import { Router } from "express";
 import {
   getIncomeByAppointmentIdController,
@@ -11,14 +12,14 @@ import {
 
 const router = Router();
 
-router.get("/incomes/by-appointment/:appointmentId", getIncomeByAppointmentIdController);
-router.get("/incomes/by-date", listIncomesByDateController);
-router.get("/incomes/range", listIncomesByRangeController);
-router.get("/incomes/client-status", getClientsDebtStatusController);
+router.get("/incomes/by-appointment/:appointmentId", requireAuth, getIncomeByAppointmentIdController);
+router.get("/incomes/by-date", requireAuth, listIncomesByDateController);
+router.get("/incomes/range", requireAuth, listIncomesByRangeController);
+router.get("/incomes/client-status", requireAuth, getClientsDebtStatusController);
 
-router.post("/incomes/mark-paid", markIncomePaidController);
-router.post("/incomes/manual", createManualIncomeController);
+router.post("/incomes/mark-paid", requireAuth, markIncomePaidController);
+router.post("/incomes/manual", requireAuth, createManualIncomeController);
 
-router.patch("/incomes/:id/status", setIncomeStatusController);
+router.patch("/incomes/:id/status", requireAuth, setIncomeStatusController);
 
 export default router;

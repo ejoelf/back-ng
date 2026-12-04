@@ -1,3 +1,4 @@
+import { requireAuth } from "../../middlewares/auth.middleware.js";
 import { Router } from "express";
 import {
   listServicesController,
@@ -7,6 +8,9 @@ import {
 } from "./service.controller.js";
 
 const router = Router();
+
+// Todas las operaciones son del panel: requieren sesión.
+router.use(requireAuth);
 
 router.get("/", listServicesController);
 router.post("/", createServiceController);
