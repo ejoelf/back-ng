@@ -29,7 +29,7 @@ if (!SAFE) {
       method,
       headers: {
         "content-type": "application/json",
-        ...(ip ? { "cf-connecting-ip": ip } : {}),
+        ...(ip ? { "x-forwarded-for": ip } : {}),
         ...(auth ? { authorization: `Bearer ${auth}` } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,

@@ -5,11 +5,15 @@ import morgan from "morgan";
 import cookieParser from "cookie-parser";
 
 import { corsOptions } from "./config/cors.js";
+import { TRUSTED_PROXIES } from "./config/trustProxy.js";
 import indexRoutes from "./routes/index.routes.js";
 import { notFoundMiddleware } from "./middlewares/notFound.middleware.js";
 import { errorMiddleware } from "./middlewares/error.middleware.js";
 
 const app = express();
+
+// req.ip = IP real del cliente detrás de Cloudflare y Render (ver trustProxy.js).
+app.set("trust proxy", TRUSTED_PROXIES);
 
 app.use(helmet());
 app.use(cors(corsOptions));
