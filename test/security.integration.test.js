@@ -114,7 +114,7 @@ if (!SAFE) {
     assert.match(r.body.error.message, /contraseña actual/);
 
     r = await patch({ username: originalUsername, password: "nuevaClave1", currentPassword: "incorrecta" });
-    assert.equal(r.status, 401);
+    assert.equal(r.status, 403);
 
     r = await patch({ username: originalUsername, password: "corta", currentPassword: SEED_PASS });
     assert.equal(r.status, 400);
@@ -132,7 +132,7 @@ if (!SAFE) {
     const ip = "198.51.100.6";
     for (let i = 0; i < 3; i++) {
       const r = await api("PATCH", "/account/credentials", { username: originalUsername, currentPassword: "mal" }, { ip, auth: token });
-      assert.equal(r.status, 401);
+      assert.equal(r.status, 403);
     }
     const r = await api("PATCH", "/account/credentials", { username: originalUsername, currentPassword: "mal" }, { ip, auth: token });
     assert.equal(r.status, 429);

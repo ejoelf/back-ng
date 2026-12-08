@@ -9,14 +9,14 @@ function clientKey(req) {
   return ipKeyGenerator(req.ip || "");
 }
 
-function limiter({ windowMs, limit, message, skipSuccessfulRequests = false }) {
+function limiter({ windowMs, limit, message, skipSuccessfulRequests = false, failStatus = 401 }) {
   return rateLimit({
     windowMs,
     limit,
     skipSuccessfulRequests,
-    // Con skipSuccessfulRequests solo cuenta una contraseña incorrecta (401):
-    // un error de tipeo en el formulario (400) no gasta intentos.
-    requestWasSuccessful: (req, res) => res.statusCode !== 401,
+    // Con skipSuccessfulRequests solo cuenta una contraseña incorrecta
+    // (failStatus): un error de tipeo en el formulario (400) no gasta intentos.
+    requestWasSuccessful: (req, res) => res.statusCode !== failStatus,
     standardHeaders: "draft-7",
     legacyHeaders: false,
     keyGenerator: clientKey,
@@ -51,5 +51,7 @@ export const credentialsLimiter = limiter({
   windowMs: FIFTEEN_MIN,
   limit: Number(process.env.RATE_LIMIT_CREDENTIALS || 5),
   skipSuccessfulRequests: true,
+  // 403 y no 401: el panel interpreta 401 como sesión vencida y reintenta.
+  failStatus: 403,
   message: "Demasiados intentos. Probá de nuevo en 15 minutos.",
 });

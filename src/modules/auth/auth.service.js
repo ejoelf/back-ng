@@ -148,7 +148,7 @@ export async function updateCredentials({ userId, username, password, currentPas
   const matches = await comparePassword(cleanCurrent, user.passwordHash);
 
   if (!matches) {
-    throw new AppError("La contraseña actual no es correcta.", 401);
+    throw new AppError("La contraseña actual no es correcta.", 403);
   }
 
   const existing = await User.findOne({
