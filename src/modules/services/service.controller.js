@@ -1,3 +1,4 @@
+import { wantsImages } from "../../utils/queryFlags.js";
 import { ok, fail } from "../../utils/apiResponse.js";
 import {
   listServicesService,
@@ -72,7 +73,7 @@ async function validateAllowedStaffIds(ids) {
 
 export async function listServicesController(req, res, next) {
   try {
-    const services = await listServicesService();
+    const services = await listServicesService({ includeImages: wantsImages(req.query) });
     return ok(res, { services }, 200);
   } catch (error) {
     return next(error);

@@ -230,6 +230,41 @@ if (!SAFE) {
     assert.equal(manual.status, 201, JSON.stringify(manual.body));
   });
 
+  test("images=0 omite fotos en listados; sin el parámetro la respuesta sigue completa", async () => {
+    const img = "data:image/jpeg;base64," + "A".repeat(50000);
+    await models.Service.update({ imageUrl: img }, { where: { id: CORTE } });
+    await models.Staff.update({ photoUrl: img }, { where: { id: NICO } });
+    try {
+      const full = await api("GET", "/public/services");
+      assert.equal(full.body.services.find((s) => s.id === CORTE).imageUrl, img);
+      const slim = await api("GET", "/public/services?images=0");
+      assert.equal(slim.body.services.find((s) => s.id === CORTE).imageUrl, "");
+      const slimStaff = await api("GET", "/public/staff?images=0");
+      assert.equal(slimStaff.body.staff.find((s) => s.id === NICO).photoUrl, "");
+      const adminSlim = await api("GET", "/staff?images=0", null, { auth: true });
+      assert.equal(adminSlim.body.staff.find((s) => s.id === NICO).photoUrl, "");
+      const adminFull = await api("GET", "/services", null, { auth: true });
+      assert.equal(adminFull.body.services.find((s) => s.id === CORTE).imageUrl, img);
+      assert.ok((await slotLabels(TUESDAY)).length > 0, "la disponibilidad no depende de las imágenes");
+    } finally {
+      await models.Service.update({ imageUrl: null }, { where: { id: CORTE } });
+      await models.Staff.update({ photoUrl: null }, { where: { id: NICO } });
+    }
+  });
+
+  test("servicio restringido a un staff: los demás no pueden reservarlo", async () => {
+    // El seed restringe Color a Nico.
+    assert.ok((await slotLabels(TUESDAY, COLOR, NICO)).length > 0);
+    const r = await api("GET", `/public/availability?dateStr=${TUESDAY}&serviceId=${COLOR}&staffId=${FERNANDO}`);
+    assert.equal(r.status, 400);
+    assert.equal((await book(TUESDAY, "10:00", 1, COLOR, FERNANDO)).status, 400);
+  });
+
+  test("CORS: un origen no permitido recibe 403, no 500", async () => {
+    const res = await fetch(`${base}/public/business`, { headers: { origin: "https://example.org" } });
+    assert.equal(res.status, 403);
+  });
+
   test("permisos: el recorrido público funciona sin sesión; configuración y agenda requieren sesión", async () => {
     for (const path of ["/public/business", "/public/services", "/public/staff"]) {
       assert.equal((await api("GET", path)).status, 200, path);

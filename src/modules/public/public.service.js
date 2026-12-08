@@ -77,9 +77,10 @@ export async function getPublicBusiness() {
   return mapBusiness(business);
 }
 
-export async function getPublicServices() {
+export async function getPublicServices({ includeImages = true } = {}) {
   const services = await Service.findAll({
     where: { isActive: true },
+    attributes: includeImages ? undefined : { exclude: ["imageUrl"] },
     include: [
       {
         model: Staff,
@@ -97,9 +98,10 @@ export async function getPublicServices() {
   return services.map(mapService);
 }
 
-export async function getPublicStaff() {
+export async function getPublicStaff({ includeImages = true } = {}) {
   const staff = await Staff.findAll({
     where: { isActive: true },
+    attributes: includeImages ? undefined : { exclude: ["photoUrl"] },
     order: [
       ["displayOrder", "ASC"],
       ["isOwner", "DESC"],

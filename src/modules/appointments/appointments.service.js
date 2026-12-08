@@ -10,6 +10,7 @@ import {
   Block,
   RecurringBlock,
   SpecialDay,
+  ServiceStaff,
 } from "../../database/models/index.js";
 import { AppError } from "../../utils/app-error.js";
 import { env } from "../../config/env.js";
@@ -182,9 +183,11 @@ async function getValidatedServiceAndStaff({ serviceId, staffId }) {
     throw new AppError("El staff es obligatorio.", 400);
   }
 
+  // Sin las columnas de imagen: son data URLs de hasta ~2 MB y esta consulta
+  // corre en cada pedido de disponibilidad y en cada alta.
   const [service, staff] = await Promise.all([
-    Service.findByPk(serviceIdSafe),
-    Staff.findByPk(staffIdSafe),
+    Service.findByPk(serviceIdSafe, { attributes: { exclude: ["imageUrl"] } }),
+    Staff.findByPk(staffIdSafe, { attributes: { exclude: ["photoUrl"] } }),
   ]);
 
   if (!service || !service.isActive) {
@@ -199,14 +202,16 @@ async function getValidatedServiceAndStaff({ serviceId, staffId }) {
     throw new AppError("El servicio y el staff no pertenecen al mismo negocio.", 400);
   }
 
-  const allowed = await service.getAllowedStaff({
-    where: { id: staff.id },
-    joinTableAttributes: [],
-  });
+  // Una sola consulta sobre la tabla puente (antes traía las filas de staff
+  // completas, fotos incluidas, y hacía un segundo conteo).
+  const allowedIds = (
+    await ServiceStaff.findAll({
+      where: { serviceId: service.id },
+      attributes: ["staffId"],
+    })
+  ).map((r) => r.staffId);
 
-  const serviceHasRestrictions = await service.countAllowedStaff();
-
-  if (serviceHasRestrictions > 0 && allowed.length === 0) {
+  if (allowedIds.length > 0 && !allowedIds.includes(staff.id)) {
     throw new AppError("Ese staff no puede realizar el servicio seleccionado.", 400);
   }
 
@@ -404,6 +409,7 @@ export async function getDaySchedule({ dateStr }) {
     findSpecialDay({ businessId: business.id, dateStr: dateStrSafe }),
     Staff.findAll({
       where: { businessId: business.id, isActive: true },
+      attributes: ["id", "scheduleOverrideJson", "createdAt"],
       order: [["createdAt", "ASC"]],
     }),
   ]);

@@ -65,9 +65,10 @@ async function ensureStaffExists(staffId) {
   return staff;
 }
 
-export async function listStaffService() {
+export async function listStaffService({ includeImages = true } = {}) {
   const rows = await Staff.findAll({
     where: { isActive: true },
+    attributes: includeImages ? undefined : { exclude: ["photoUrl"] },
     order: [
       ["displayOrder", "ASC"],
       ["isOwner", "DESC"],

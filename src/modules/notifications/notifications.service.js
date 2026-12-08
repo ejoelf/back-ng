@@ -18,6 +18,8 @@ export async function createNotification({ type, title, message, data }) {
 export async function getNotifications() {
   return Notification.findAll({
     order: [["createdAt", "DESC"]],
+    // La campana muestra las recientes; sin límite la lista crece sin fin.
+    limit: 200,
   });
 }
 

@@ -140,3 +140,17 @@ test("fitsInIntervals exige que el servicio quepa completo", () => {
   assert.equal(fitsInIntervals({ dateStr: TUESDAY, startDt: at("12:00"), endDt: at("12:50"), intervals }), false);
   assert.equal(fitsInIntervals({ dateStr: TUESDAY, startDt: at("13:30"), endDt: at("14:00"), intervals }), false);
 });
+
+test("franjas repetidas en una excepción no duplican horarios (caso real 14/12)", () => {
+  const specialDay = {
+    open: true,
+    intervalsJson: [
+      { start: "16:00", end: "20:30" },
+      { start: "16:00", end: "20:30" },
+    ],
+  };
+  const day = getEffectiveDaySchedule({ business, specialDay, dateStr: "2026-12-14" });
+  const slots = generateSlots({ dateStr: "2026-12-14", intervals: day.intervals, durationMin: 30 });
+  assert.equal(slots.length, 9);
+  assert.equal(new Set(labels(slots)).size, slots.length);
+});
