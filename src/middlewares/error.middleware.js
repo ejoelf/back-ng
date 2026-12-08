@@ -21,9 +21,12 @@ export function errorMiddleware(err, req, res, next) {
     err.status ||
     (err.name === "SequelizeValidationError" ? 400 : 500);
 
+  // Los errores 500 no exponen el mensaje interno (SQL, conexión) al
+  // cliente fuera de desarrollo; el detalle queda en el log.
   const message =
-    err.message ||
-    "Ocurrió un error interno en el servidor.";
+    status >= 500 && !isDev
+      ? "Ocurrió un error interno en el servidor."
+      : err.message || "Ocurrió un error interno en el servidor.";
 
   const payload = {
     ok: false,
@@ -32,7 +35,7 @@ export function errorMiddleware(err, req, res, next) {
     },
   };
 
-  if (err.code) {
+  if (err.code && (status < 500 || isDev)) {
     payload.error.code = err.code;
   }
 
