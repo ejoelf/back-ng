@@ -124,9 +124,10 @@ export async function getCurrentSession({ userId }) {
   };
 }
 
-export async function updateCredentials({ userId, username, password }) {
+export async function updateCredentials({ userId, username, password, currentPassword }) {
   const cleanUsername = String(username || "").trim();
-  const cleanPassword = String(password || "");
+  const cleanPassword = String(password || "").trim();
+  const cleanCurrent = String(currentPassword || "").trim();
 
   if (!cleanUsername) {
     throw new AppError("El usuario no puede estar vacío.", 400);
@@ -136,6 +137,18 @@ export async function updateCredentials({ userId, username, password }) {
 
   if (!user) {
     throw new AppError("Usuario no encontrado.", 404);
+  }
+
+  // Cualquier cambio de usuario o contraseña exige la contraseña actual:
+  // un token robado o una sesión abierta no alcanzan para tomar la cuenta.
+  if (!cleanCurrent) {
+    throw new AppError("Ingresá tu contraseña actual.", 400);
+  }
+
+  const matches = await comparePassword(cleanCurrent, user.passwordHash);
+
+  if (!matches) {
+    throw new AppError("La contraseña actual no es correcta.", 403);
   }
 
   const existing = await User.findOne({
@@ -148,12 +161,16 @@ export async function updateCredentials({ userId, username, password }) {
 
   user.username = cleanUsername;
 
-  if (cleanPassword.trim()) {
-    if (cleanPassword.trim().length < 6) {
-      throw new AppError("La contraseña debe tener al menos 6 caracteres.", 400);
+  if (cleanPassword) {
+    if (cleanPassword.length < 8) {
+      throw new AppError("La contraseña debe tener al menos 8 caracteres.", 400);
     }
 
-    user.passwordHash = await hashPassword(cleanPassword.trim());
+    if (cleanPassword === cleanCurrent) {
+      throw new AppError("La nueva contraseña tiene que ser distinta de la actual.", 400);
+    }
+
+    user.passwordHash = await hashPassword(cleanPassword);
   }
 
   await user.save();

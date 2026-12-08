@@ -72,6 +72,7 @@ export async function updateCredentialsController(req, res, next) {
       userId: req.auth.userId,
       username: req.body?.username,
       password: req.body?.password,
+      currentPassword: req.body?.currentPassword,
     });
 
     return ok(
