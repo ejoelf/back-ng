@@ -17,6 +17,8 @@ import {
 import { requireAuth } from "../../middlewares/auth.middleware.js";
 import { searchPublicAppointments } from "./appointments.public.controller.js";
 
+import { publicLookupLimiter } from "../../middlewares/rateLimit.middleware.js";
+
 const router = Router();
 
 // =========================
@@ -24,12 +26,12 @@ const router = Router();
 // =========================
 router.get("/public/availability", getPublicAvailabilityController);
 router.post("/appointments/public", createPublicAppointmentController);
-router.post("/appointments/search-public", searchPublicAppointments);
+router.post("/appointments/search-public", publicLookupLimiter, searchPublicAppointments);
 
 // Gestión pública por código
-router.get("/appointments/by-code/:code", getAppointmentByCodeController);
-router.post("/appointments/cancel-by-code", cancelAppointmentByCodeController);
-router.post("/appointments/reschedule-by-code", rescheduleAppointmentByCodeController);
+router.get("/appointments/by-code/:code", publicLookupLimiter, getAppointmentByCodeController);
+router.post("/appointments/cancel-by-code", publicLookupLimiter, cancelAppointmentByCodeController);
+router.post("/appointments/reschedule-by-code", publicLookupLimiter, rescheduleAppointmentByCodeController);
 
 // =========================
 // Privadas

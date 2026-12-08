@@ -15,6 +15,7 @@ import businessRoutes from "../modules/business/business.routes.js";
 import contactRoutes from "../modules/contact/contact.routes.js";
 
 import { requireAuth } from "../middlewares/auth.middleware.js";
+import { credentialsLimiter } from "../middlewares/rateLimit.middleware.js";
 import {
   meController,
   updateCredentialsController,
@@ -35,7 +36,12 @@ router.use("/auth", authRoutes);
 
 // ✅ mantenemos estas rutas como las espera el frontend
 router.get("/me", requireAuth, meController);
-router.patch("/account/credentials", requireAuth, updateCredentialsController);
+router.patch(
+  "/account/credentials",
+  requireAuth,
+  credentialsLimiter,
+  updateCredentialsController
+);
 
 // Público
 router.use("/public", publicRoutes);
