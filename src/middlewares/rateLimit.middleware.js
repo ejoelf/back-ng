@@ -1,11 +1,8 @@
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 
-// La API está detrás de Cloudflare (Render): CF-Connecting-IP trae la IP real
-// del cliente y Cloudflare la sobrescribe, así que no se puede falsificar.
-// Fuera de Cloudflare (local, tests) se usa la IP de la conexión.
+// req.ip ya es la IP real del cliente: app.js configura "trust proxy" con las
+// redes internas y los rangos de Cloudflare (ver config/trustProxy.js).
 function clientKey(req) {
-  const cf = req.headers["cf-connecting-ip"];
-  if (typeof cf === "string" && cf.trim()) return cf.trim();
   return ipKeyGenerator(req.ip || "");
 }
 
