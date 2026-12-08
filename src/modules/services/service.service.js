@@ -35,8 +35,9 @@ function mapService(service) {
   };
 }
 
-export async function listServicesService() {
+export async function listServicesService({ includeImages = true } = {}) {
   const services = await Service.findAll({
+    attributes: includeImages ? undefined : { exclude: ["imageUrl"] },
     include: [
       {
         model: Staff,

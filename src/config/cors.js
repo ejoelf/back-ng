@@ -27,7 +27,9 @@ export const corsOptions = {
 
     if (allowed.includes(incoming)) return callback(null, true);
 
-    return callback(new Error("Origen no permitido por CORS."));
+    const error = new Error("Origen no permitido por CORS.");
+    error.status = 403;
+    return callback(error);
   },
   credentials: true,
 };

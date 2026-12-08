@@ -10,6 +10,7 @@ import {
   Block,
   RecurringBlock,
   SpecialDay,
+  ServiceStaff,
 } from "../../database/models/index.js";
 import { AppError } from "../../utils/app-error.js";
 import { env } from "../../config/env.js";
@@ -31,6 +32,11 @@ import {
   sendAppointmentRescheduledEmail,
 } from "../../utils/mailer.js";
 import { createNotification } from "../notifications/notifications.service.js";
+import {
+  getEffectiveDaySchedule,
+  fitsInIntervals,
+  generateSlots,
+} from "../schedule/schedule.rules.js";
 
 function generateConfirmationCode() {
   return Math.floor(100000 + Math.random() * 900000).toString();
@@ -87,17 +93,6 @@ function combineDateAndTime(dateStr, hhmm) {
   }
 }
 
-function addMinutes(dateTime, minutes) {
-  return addMinutesToDateTime(dateTime, minutes);
-}
-
-function timeHHMM(dateLike) {
-  if (dateLike?.toFormat) {
-    return dateLike.toFormat("HH:mm");
-  }
-  return toBusinessHHMM(dateLike, BUSINESS_TZ);
-}
-
 function fireAndForget(promiseFactory) {
   Promise.resolve()
     .then(() => promiseFactory())
@@ -118,50 +113,62 @@ async function getMainBusiness() {
   return business;
 }
 
-function getScheduleFromBusiness(business) {
-  const raw = business?.scheduleJson || {};
-  const intervals = Array.isArray(raw?.intervals) ? raw.intervals : [];
-
-  return {
-    openDays: Array.isArray(raw?.openDays) ? raw.openDays : [2, 3, 4, 5, 6],
-    intervals:
-      intervals.length > 0
-        ? intervals
-        : [
-            { start: "09:00", end: "12:30" },
-            { start: "16:00", end: "20:30" },
-          ],
-  };
+async function findSpecialDay({ businessId, dateStr, transaction }) {
+  return SpecialDay.findOne({
+    where: { businessId, dateStr },
+    transaction,
+  });
 }
 
-function getScheduleFromStaffOrBusiness(staff, business) {
-  const override = staff?.scheduleOverrideJson;
+/**
+ * Serializa las escrituras de turnos de un mismo staff dentro de la
+ * transacción (lock consultivo de Postgres, se libera al commit/rollback).
+ * Evita que dos reservas simultáneas pasen la verificación de ocupación.
+ */
+async function lockStaffSchedule({ staffId, transaction }) {
+  await sequelize.query("SELECT pg_advisory_xact_lock(hashtext(:key))", {
+    replacements: { key: `appointments:staff:${staffId}` },
+    transaction,
+  });
+}
 
-  if (override && Array.isArray(override?.intervals) && override.intervals.length > 0) {
-    return {
-      openDays: Array.isArray(override?.openDays) ? override.openDays : [2, 3, 4, 5, 6],
-      intervals: override.intervals,
-    };
+/**
+ * Valida que el turno caiga dentro de la franja vigente de la fecha
+ * (excepción por fecha o horario semanal) y que no haya empezado.
+ */
+async function assertWithinOpeningHours({
+  business,
+  staff,
+  dateStr,
+  startBusiness,
+  endBusiness,
+  transaction,
+}) {
+  if (startBusiness < nowInBusinessTz(BUSINESS_TZ)) {
+    throw new AppError("Ese horario ya pasó. Elegí otro.", 409);
   }
 
-  return getScheduleFromBusiness(business);
-}
+  const specialDay = await findSpecialDay({
+    businessId: business.id,
+    dateStr,
+    transaction,
+  });
 
-function getSpecialDayIntervals(specialDay) {
-  return Array.isArray(specialDay?.intervalsJson) ? specialDay.intervalsJson : [];
-}
+  const day = getEffectiveDaySchedule({ business, staff, specialDay, dateStr });
 
-function getActiveIntervals({ business, staff, specialDay, dateStr }) {
-  if (specialDay) {
-    if (specialDay.open === false) return [];
-    if (specialDay.open === true) return getSpecialDayIntervals(specialDay);
+  const fits = day.open && fitsInIntervals({
+    dateStr,
+    startDt: startBusiness,
+    endDt: endBusiness,
+    intervals: day.intervals,
+  });
+
+  if (!fits) {
+    throw new AppError(
+      "Ese horario ya no está habilitado. Actualizá la disponibilidad y elegí otro.",
+      409
+    );
   }
-
-  const schedule = getScheduleFromStaffOrBusiness(staff, business);
-  const day = parseDateStr(dateStr).weekday % 7;
-
-  if (!schedule.openDays.includes(day)) return [];
-  return schedule.intervals;
 }
 
 async function getValidatedServiceAndStaff({ serviceId, staffId }) {
@@ -176,9 +183,11 @@ async function getValidatedServiceAndStaff({ serviceId, staffId }) {
     throw new AppError("El staff es obligatorio.", 400);
   }
 
+  // Sin las columnas de imagen: son data URLs de hasta ~2 MB y esta consulta
+  // corre en cada pedido de disponibilidad y en cada alta.
   const [service, staff] = await Promise.all([
-    Service.findByPk(serviceIdSafe),
-    Staff.findByPk(staffIdSafe),
+    Service.findByPk(serviceIdSafe, { attributes: { exclude: ["imageUrl"] } }),
+    Staff.findByPk(staffIdSafe, { attributes: { exclude: ["photoUrl"] } }),
   ]);
 
   if (!service || !service.isActive) {
@@ -193,56 +202,80 @@ async function getValidatedServiceAndStaff({ serviceId, staffId }) {
     throw new AppError("El servicio y el staff no pertenecen al mismo negocio.", 400);
   }
 
-  const allowed = await service.getAllowedStaff({
-    where: { id: staff.id },
-    joinTableAttributes: [],
-  });
+  // Una sola consulta sobre la tabla puente (antes traía las filas de staff
+  // completas, fotos incluidas, y hacía un segundo conteo).
+  const allowedIds = (
+    await ServiceStaff.findAll({
+      where: { serviceId: service.id },
+      attributes: ["staffId"],
+    })
+  ).map((r) => r.staffId);
 
-  const serviceHasRestrictions = await service.countAllowedStaff();
-
-  if (serviceHasRestrictions > 0 && allowed.length === 0) {
+  if (allowedIds.length > 0 && !allowedIds.includes(staff.id)) {
     throw new AppError("Ese staff no puede realizar el servicio seleccionado.", 400);
   }
 
   return { service, staff };
 }
 
-async function getBusyItems({ businessId, staffId, dateStr }) {
+async function getBusyItems({ businessId, staffId, dateStr, transaction }) {
   const dayStart = startOfBusinessDayUTC(dateStr, BUSINESS_TZ);
   const dayEnd = endOfBusinessDayUTC(dateStr, BUSINESS_TZ);
 
-  const [appointments, blocks, recurringBlocks] = await Promise.all([
-    Appointment.findAll({
-      where: {
-        businessId,
-        staffId,
-        startAt: {
-          [Op.gte]: dayStart,
-          [Op.lt]: dayEnd,
+  // Dentro de una transacción las consultas usan su conexión y van en serie
+  // (antes se ejecutaban fuera de ella y cada alta pedía conexiones extra al
+  // pool: con 5 reservas simultáneas se agotaba, timeout de 60 s y 500).
+  // Sin transacción (disponibilidad pública) se ejecutan en paralelo.
+  const queries = [
+    () =>
+      Appointment.findAll({
+        where: {
+          businessId,
+          staffId,
+          // Turnos que empiezan antes del día pero terminan dentro también ocupan.
+          // La cota inferior (24 h) mantiene acotado el uso del índice staff/start_at.
+          startAt: {
+            [Op.gte]: new Date(dayStart.getTime() - 24 * 60 * 60 * 1000),
+            [Op.lt]: dayEnd,
+          },
+          endAt: { [Op.gt]: dayStart },
+          status: {
+            [Op.ne]: "cancelled",
+          },
         },
-        status: {
-          [Op.ne]: "cancelled",
+        order: [["startAt", "ASC"]],
+        transaction,
+      }),
+    () =>
+      Block.findAll({
+        where: {
+          businessId,
+          dateStr,
+          [Op.or]: [{ staffId: null }, { staffId }],
         },
-      },
-      order: [["startAt", "ASC"]],
-    }),
-    Block.findAll({
-      where: {
-        businessId,
-        dateStr,
-        [Op.or]: [{ staffId: null }, { staffId }],
-      },
-      order: [["start", "ASC"]],
-    }),
-    RecurringBlock.findAll({
-      where: {
-        businessId,
-        dayOfWeek: parseDateStr(dateStr).weekday % 7,
-        [Op.or]: [{ staffId: null }, { staffId }],
-      },
-      order: [["start", "ASC"]],
-    }),
-  ]);
+        order: [["start", "ASC"]],
+        transaction,
+      }),
+    () =>
+      RecurringBlock.findAll({
+        where: {
+          businessId,
+          dayOfWeek: parseDateStr(dateStr).weekday % 7,
+          [Op.or]: [{ staffId: null }, { staffId }],
+        },
+        order: [["start", "ASC"]],
+        transaction,
+      }),
+  ];
+
+  let results;
+  if (transaction) {
+    results = [];
+    for (const q of queries) results.push(await q());
+  } else {
+    results = await Promise.all(queries.map((q) => q()));
+  }
+  const [appointments, blocks, recurringBlocks] = results;
 
   const busy = [];
 
@@ -327,21 +360,21 @@ export async function getAvailability({ dateStr, serviceId, staffId }) {
   const business = await getMainBusiness();
   const { service, staff } = await getValidatedServiceAndStaff({ serviceId, staffId });
 
-  const specialDay = await SpecialDay.findOne({
-    where: {
-      businessId: business.id,
-      dateStr: dateStrSafe,
-    },
+  parseDateStr(dateStrSafe);
+
+  const specialDay = await findSpecialDay({
+    businessId: business.id,
+    dateStr: dateStrSafe,
   });
 
-  const intervals = getActiveIntervals({
+  const day = getEffectiveDaySchedule({
     business,
     staff,
     specialDay,
     dateStr: dateStrSafe,
   });
 
-  if (!intervals.length) {
+  if (!day.open) {
     return [];
   }
 
@@ -351,47 +384,58 @@ export async function getAvailability({ dateStr, serviceId, staffId }) {
     dateStr: dateStrSafe,
   });
 
-  const durationMin = Number(service.durationMin || 30);
-  const nowBusiness = nowInBusinessTz(BUSINESS_TZ);
-  const todayStr = nowBusiness.toFormat("yyyy-MM-dd");
+  return generateSlots({
+    dateStr: dateStrSafe,
+    intervals: day.intervals,
+    durationMin: Number(service.durationMin || 30),
+    busy: busyItems,
+    now: nowInBusinessTz(BUSINESS_TZ),
+  });
+}
 
-  const slots = [];
-
-  for (const interval of intervals) {
-    const intervalStart = combineDateAndTime(dateStrSafe, interval.start);
-    const intervalEnd = combineDateAndTime(dateStrSafe, interval.end);
-
-    let current = intervalStart;
-
-    while (current < intervalEnd) {
-      const slotStart = current;
-      const slotEnd = addMinutes(slotStart, durationMin);
-
-      const slotStartUTC = businessDateTimeToUTCDate(slotStart);
-      const slotEndUTC = businessDateTimeToUTCDate(slotEnd);
-
-      const startsInsideWindow = slotStart >= intervalStart && slotStart < intervalEnd;
-      const endsInsideWindow = slotEnd <= intervalEnd;
-      const respectsHalfHour = only00or30FromDateTime(slotStart);
-      const notPast = dateStrSafe !== todayStr || slotStart >= nowBusiness;
-
-      const collides = busyItems.some((item) =>
-        overlaps(slotStartUTC, slotEndUTC, item.startAt, item.endAt)
-      );
-
-      if (startsInsideWindow && endsInsideWindow && respectsHalfHour && notPast && !collides) {
-        slots.push({
-          startAt: slotStartUTC.toISOString(),
-          endAt: slotEndUTC.toISOString(),
-          label: timeHHMM(slotStart),
-        });
-      }
-
-      current = addMinutes(current, 30);
-    }
+/**
+ * Horario efectivo de una fecha para la agenda privada: franjas del negocio y
+ * de cada staff activo, ya resueltas con la excepción por fecha si existe.
+ */
+export async function getDaySchedule({ dateStr }) {
+  const dateStrSafe = safeString(dateStr);
+  if (!dateStrSafe) {
+    throw new AppError("La fecha es obligatoria.", 400);
   }
+  parseDateStr(dateStrSafe);
 
-  return slots;
+  const business = await getMainBusiness();
+  const [specialDay, staffRows] = await Promise.all([
+    findSpecialDay({ businessId: business.id, dateStr: dateStrSafe }),
+    Staff.findAll({
+      where: { businessId: business.id, isActive: true },
+      attributes: ["id", "scheduleOverrideJson", "createdAt"],
+      order: [["createdAt", "ASC"]],
+    }),
+  ]);
+
+  const businessDay = getEffectiveDaySchedule({
+    business,
+    staff: null,
+    specialDay,
+    dateStr: dateStrSafe,
+  });
+
+  return {
+    dateStr: dateStrSafe,
+    timeZone: BUSINESS_TZ,
+    specialDay: specialDay
+      ? {
+          open: Boolean(specialDay.open),
+          intervals: Array.isArray(specialDay.intervalsJson) ? specialDay.intervalsJson : [],
+        }
+      : null,
+    business: businessDay,
+    staff: staffRows.map((st) => ({
+      staffId: st.id,
+      ...getEffectiveDaySchedule({ business, staff: st, specialDay, dateStr: dateStrSafe }),
+    })),
+  };
 }
 
 export async function listAppointmentsByDate({ dateStr, staffId }) {
@@ -521,10 +565,11 @@ async function ensureSlotAvailable({
   endAt,
   allowOverlap,
   excludeAppointmentId = null,
+  transaction,
 }) {
   if (allowOverlap) return;
 
-  const busy = await getBusyItems({ businessId, staffId, dateStr });
+  const busy = await getBusyItems({ businessId, staffId, dateStr, transaction });
 
   const collides = busy.some((item) => {
     if (excludeAppointmentId && item.type === "appointment" && item.id === excludeAppointmentId) {
@@ -547,18 +592,21 @@ export async function createAppointment({
   channel,
   allowOverlap,
   client,
+  // true en el canal público: el turno debe caer en la franja vigente.
+  // La carga manual de Nico conserva la libertad de agendar fuera de horario.
+  enforceOpeningHours = false,
 }) {
   const { service, staff } = await getValidatedServiceAndStaff({ serviceId, staffId });
 
   const start = new Date(startAt);
 
-  if (Number.isNaN(start.getTime())) {
+  if (!startAt || Number.isNaN(start.getTime())) {
     throw new AppError("La fecha/hora del turno es inválida.", 400);
   }
 
   const startBusiness = utcDateToBusinessDateTime(start, BUSINESS_TZ);
 
-  if (!only00or30FromDateTime(startBusiness)) {
+  if (!only00or30FromDateTime(startBusiness) || startBusiness.second !== 0 || startBusiness.millisecond !== 0) {
     throw new AppError("Los turnos solo pueden arrancar en :00 o :30.", 400);
   }
 
@@ -567,20 +615,38 @@ export async function createAppointment({
   const end = addMinutesToDateTime(startBusiness, Number(service.durationMin || 30));
   const endUTC = businessDateTimeToUTCDate(end);
 
+  // Se lee antes de abrir la transacción: dentro de ella toda consulta debe
+  // usar la conexión de la transacción para no pedir otra al pool.
+  const business = enforceOpeningHours ? await getMainBusiness() : null;
+
   return sequelize.transaction(async (transaction) => {
-    const clientRow = await findOrCreateClient({
-      transaction,
-      businessId,
-      client,
-    });
+    await lockStaffSchedule({ staffId: staff.id, transaction });
+
+    if (enforceOpeningHours) {
+      await assertWithinOpeningHours({
+        business,
+        staff,
+        dateStr,
+        startBusiness,
+        endBusiness: end,
+        transaction,
+      });
+    }
 
     await ensureSlotAvailable({
       businessId,
-      staffId,
+      staffId: staff.id,
       dateStr,
       startAt: start,
       endAt: endUTC,
       allowOverlap: Boolean(allowOverlap),
+      transaction,
+    });
+
+    const clientRow = await findOrCreateClient({
+      transaction,
+      businessId,
+      client,
     });
 
     let confirmationCode;
@@ -753,6 +819,7 @@ export async function rescheduleAppointment({
   appointmentId,
   newStartAtISO,
   newStaffId,
+  enforceOpeningHours = false,
 }) {
   const business = await getMainBusiness();
 
@@ -782,13 +849,13 @@ export async function rescheduleAppointment({
 
   const start = new Date(newStartAtISO);
 
-  if (Number.isNaN(start.getTime())) {
+  if (!newStartAtISO || Number.isNaN(start.getTime())) {
     throw new AppError("La nueva fecha/hora es inválida.", 400);
   }
 
   const startBusiness = utcDateToBusinessDateTime(start, BUSINESS_TZ);
 
-  if (!only00or30FromDateTime(startBusiness)) {
+  if (!only00or30FromDateTime(startBusiness) || startBusiness.second !== 0 || startBusiness.millisecond !== 0) {
     throw new AppError("Los turnos solo pueden arrancar en :00 o :30.", 400);
   }
 
@@ -796,32 +863,49 @@ export async function rescheduleAppointment({
   const endUTC = businessDateTimeToUTCDate(endBusiness);
   const dateStr = toBusinessDateStr(start, BUSINESS_TZ);
 
-  await ensureSlotAvailable({
-    businessId: row.businessId,
-    staffId: targetStaffId,
-    dateStr,
-    startAt: start,
-    endAt: endUTC,
-    allowOverlap: false,
-    excludeAppointmentId: row.id,
+  await sequelize.transaction(async (transaction) => {
+    await lockStaffSchedule({ staffId: targetStaffId, transaction });
+
+    if (enforceOpeningHours) {
+      await assertWithinOpeningHours({
+        business,
+        staff,
+        dateStr,
+        startBusiness,
+        endBusiness,
+        transaction,
+      });
+    }
+
+    await ensureSlotAvailable({
+      businessId: row.businessId,
+      staffId: targetStaffId,
+      dateStr,
+      startAt: start,
+      endAt: endUTC,
+      allowOverlap: false,
+      excludeAppointmentId: row.id,
+      transaction,
+    });
+
+    row.staffId = targetStaffId;
+    row.staffName = staff.name;
+    row.startAt = start;
+    row.endAt = endUTC;
+    row.status = "rescheduled";
+
+    await row.save({ transaction });
+
+    const income = await Income.findOne({
+      where: { appointmentId: row.id },
+      transaction,
+    });
+
+    if (income) {
+      income.date = dateStr;
+      await income.save({ transaction });
+    }
   });
-
-  row.staffId = targetStaffId;
-  row.staffName = staff.name;
-  row.startAt = start;
-  row.endAt = endUTC;
-  row.status = "rescheduled";
-
-  await row.save();
-
-  const income = await Income.findOne({
-    where: { appointmentId: row.id },
-  });
-
-  if (income) {
-    income.date = dateStr;
-    await income.save();
-  }
 
   const updated = await Appointment.findByPk(row.id, {
     include: [
@@ -919,6 +1003,7 @@ export async function rescheduleAppointmentByCode({
     appointmentId: row.id,
     newStartAtISO,
     newStaffId,
+    enforceOpeningHours: true,
   });
 
   await row.update({

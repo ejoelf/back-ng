@@ -2,6 +2,7 @@ import { ok } from "../../utils/apiResponse.js";
 import { env } from "../../config/env.js";
 import {
   getAvailability,
+  getDaySchedule,
   listAppointmentsByDate,
   listAppointments,
   createAppointment,
@@ -75,6 +76,15 @@ export async function getAppointmentsAvailableController(req, res, next) {
   }
 }
 
+export async function getDayScheduleController(req, res, next) {
+  try {
+    const schedule = await getDaySchedule({ dateStr: req.query?.dateStr });
+    return ok(res, { schedule });
+  } catch (error) {
+    return next(error);
+  }
+}
+
 export async function listAppointmentsByDateController(req, res, next) {
   try {
     const { dateStr, staffId } = req.query;
@@ -126,6 +136,7 @@ export async function createPublicAppointmentController(req, res, next) {
       notes,
       channel: channel || "web",
       allowOverlap: false,
+      enforceOpeningHours: true,
       client: {
         name:
           client?.name ||

@@ -14,7 +14,10 @@
   "db:seed": "sequelize-cli db:seed:all",
   "db:seed:undo": "sequelize-cli db:seed:undo:all",
   "db:test": "node src/database/test-connection.js",
-  "hash:pass": "node src/scripts/hash-password.js"
+  "hash:pass": "node src/scripts/hash-password.js",
+  "check": "node -e \"const fs=require('fs'),path=require('path'),cp=require('child_process');const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):e.name.endsWith('.js')?[path.join(d,e.name)]:[]);for(const f of [...walk('src'),...walk('test')])cp.execFileSync(process.execPath,['--check',f],{stdio:'inherit'});console.log('sintaxis OK')\"",
+  "test": "node --test --test-concurrency=1 \"test/*.test.js\"",
+  "test:unit": "node --test test/schedule.rules.test.js"
 },
   "keywords": [],
   "author": "",

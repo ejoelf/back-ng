@@ -3,6 +3,7 @@ import {
   getPublicAvailabilityController,
   getAppointmentsAvailableController,
   listAppointmentsByDateController,
+  getDayScheduleController,
   listAppointmentsController,
   createPublicAppointmentController,
   createManualAppointmentController,
@@ -36,6 +37,7 @@ router.post("/appointments/reschedule-by-code", rescheduleAppointmentByCodeContr
 router.get("/appointments", requireAuth, listAppointmentsController);
 router.get("/appointments/available", requireAuth, getAppointmentsAvailableController);
 router.get("/appointments/by-date", requireAuth, listAppointmentsByDateController);
+router.get("/appointments/day-schedule", requireAuth, getDayScheduleController);
 router.post("/appointments", requireAuth, createManualAppointmentController);
 router.patch("/appointments/:id/status", requireAuth, updateAppointmentStatusController);
 router.post("/appointments/:id/cancel", requireAuth, cancelAppointmentController);

@@ -1,28 +1,14 @@
 import http from "http";
-import { Server } from "socket.io";
 
 import app from "./app.js";
 import { env } from "./config/env.js";
 import { testDatabaseConnection } from "./database/models/index.js";
+import { initNotificationsGateway } from "./modules/notifications/notifications.gateway.js";
 
-// 🔥 Crear server HTTP manual
 const server = http.createServer(app);
 
-// 🔥 Inicializar socket
-export const io = new Server(server, {
-  cors: {
-    origin: env.FRONTEND_URL,
-    credentials: true,
-  },
-});
-
-io.on("connection", (socket) => {
-  console.log("🟢 Cliente conectado:", socket.id);
-
-  socket.on("disconnect", () => {
-    console.log("🔴 Cliente desconectado:", socket.id);
-  });
-});
+// Socket.IO para notificaciones en tiempo real del panel.
+initNotificationsGateway(server);
 
 async function bootstrap() {
   try {
